@@ -781,34 +781,31 @@ def push_summary_to_sheets(spreadsheet_url: str) -> tuple[bool, str]:
 
 _TR_DAYS_SHORT = ["Pzt", "Sal", "Çar", "Per", "Cum", "Cmt", "Paz"]
 
-#: Students with this many consecutive absences (anywhere in history) are flagged red.
-CONSECUTIVE_ABSENCE_LIMIT = 2
-#: Students with this many total absences are flagged red.
+#: Students with this many total absences (after their first attendance) are flagged red.
 TOTAL_ABSENCE_LIMIT = 3
-#: Absences within this many days of a section's first session are ignored
-#: for red flagging (registration / add-drop period).
-GRACE_PERIOD_DAYS = 14
 
 
 def build_daily_attendance_blocks() -> list[dict]:
     """
     Build per-section day-by-day attendance data.
 
+    Absences for a student are only counted *after* their first recorded
+    attendance in that section (earlier dates are shown as '—' and ignored).
+
     Returns a list (one per section that has at least one session) of dicts:
         section_name, section_day, section_time,
         dates: list[str] (ISO, oldest first),
-        grace: list[bool] (True = date falls in the first GRACE_PERIOD_DAYS),
         present_counts: list[int] (students present per date),
         students: list of {
-            first_name, last_name,
+            student_id, first_name, last_name,
             marks: list[bool]  (True = present, aligned with ``dates``),
-            absent, present, max_consecutive_absent,
-            flagged: bool  (computed ignoring grace-period dates)
+            first_present_idx: Optional[int] (index of first True in marks, or None),
+            absent: int        (missed sessions AFTER first_present_idx; 0 if never attended),
+            present: int,
+            flagged: bool      (True if absent >= TOTAL_ABSENCE_LIMIT)
         }
-    A missing record on a session date counts as absent.
     """
     import controllers.report_controller as report_ctrl
-    from datetime import timedelta
 
     blocks: list[dict] = []
     for sec in section_model.get_all_sections():
@@ -816,9 +813,6 @@ def build_daily_attendance_blocks() -> list[dict]:
         dates = sorted(rep["session_dates"])
         if not dates:
             continue
-        first = datetime.strptime(dates[0], "%Y-%m-%d")
-        grace_end = first + timedelta(days=GRACE_PERIOD_DAYS)
-        grace = [datetime.strptime(d, "%Y-%m-%d") < grace_end for d in dates]
         present_counts = [0] * len(dates)
         students = []
         for stu in rep["students"]:
@@ -826,33 +820,29 @@ def build_daily_attendance_blocks() -> list[dict]:
             for j, m in enumerate(marks):
                 if m:
                     present_counts[j] += 1
-            # Flag computation ignores grace-period dates
-            counted = [m for m, g in zip(marks, grace) if not g]
-            run = best = 0
-            for m in counted:
-                run = 0 if m else run + 1
-                best = max(best, run)
-            absent = marks.count(False)
-            counted_absent = counted.count(False)
+            first_present_idx: Optional[int] = next(
+                (j for j, m in enumerate(marks) if m), None
+            )
+            present = sum(1 for m in marks if m)
+            if first_present_idx is None:
+                absent = 0
+            else:
+                absent = sum(1 for m in marks[first_present_idx:] if not m)
             students.append({
                 "student_id": stu["student_id"],
                 "first_name": stu["first_name"],
                 "last_name": stu["last_name"],
                 "marks": marks,
+                "first_present_idx": first_present_idx,
                 "absent": absent,
-                "counted_absent": counted_absent,
-                "trailing_absent": run,
-                "present": len(marks) - absent,
-                "max_consecutive_absent": best,
-                "flagged": best >= CONSECUTIVE_ABSENCE_LIMIT
-                           or counted_absent >= TOTAL_ABSENCE_LIMIT,
+                "present": present,
+                "flagged": absent >= TOTAL_ABSENCE_LIMIT,
             })
         blocks.append({
             "section_name": sec["name"],
             "section_day": sec["day"],
             "section_time": sec["time"] or "",
             "dates": dates,
-            "grace": grace,
             "present_counts": present_counts,
             "students": students,
         })
@@ -862,17 +852,14 @@ def build_daily_attendance_blocks() -> list[dict]:
 def get_student_risk_levels() -> dict[int, str]:
     """
     Return {student_id: 'red' | 'yellow' | 'green'} based on the club's
-    absence rules (2 consecutive or 3 total absences after the 14-day grace
-    period, plus never-attended / grace-period guards so 0% students are
-    never shown green):
+    absence rules (absences start counting after a student's first attendance;
+    3+ absences = red, 2 absences = yellow, 0-1 = green):
 
-    * red    — flagged (2 consecutive or 3 total post-grace absences), OR
-               0% attendance with at least CONSECUTIVE_ABSENCE_LIMIT missed
-               sessions (never showed up at all).
-    * yellow — missed the latest post-grace session, OR 1 absence short of
-               the total limit, OR 0% attendance (1 missed session so far),
-               OR missed the latest session while still in the grace period.
-    * green  — otherwise.
+    * red    — 3+ absences after first attendance, OR never attended (0%)
+               across at least TOTAL_ABSENCE_LIMIT sessions.
+    * yellow — 2 absences after first attendance (1 away from limit), OR
+               never attended (0%) with fewer than TOTAL_ABSENCE_LIMIT sessions.
+    * green  — 0 or 1 absence after first attendance.
 
     Students with no sessions at all are not in the dict (no data).
     The worst level across a student's sections wins.
@@ -880,20 +867,13 @@ def get_student_risk_levels() -> dict[int, str]:
     order = {"green": 0, "yellow": 1, "red": 2}
     result: dict[int, str] = {}
     for block in build_daily_attendance_blocks():
+        num_dates = len(block["dates"])
         for stu in block["students"]:
-            marks = stu["marks"]
-            present = stu["present"]
-            absent = stu["absent"]
-            has_post_grace = any(not g for g in block["grace"])
-
-            if stu["flagged"] or (present == 0 and absent >= CONSECUTIVE_ABSENCE_LIMIT):
+            if stu["flagged"]:
                 level = "red"
-            elif (
-                stu["trailing_absent"] >= 1
-                or stu["counted_absent"] >= TOTAL_ABSENCE_LIMIT - 1
-                or (present == 0 and absent >= 1)
-                or (not has_post_grace and marks and not marks[-1])
-            ):
+            elif stu["first_present_idx"] is None:
+                level = "red" if num_dates >= TOTAL_ABSENCE_LIMIT else "yellow"
+            elif stu["absent"] >= TOTAL_ABSENCE_LIMIT - 1:
                 level = "yellow"
             else:
                 level = "green"
@@ -907,10 +887,10 @@ def get_student_risk_levels() -> dict[int, str]:
 def _push_daily_attendance_grid(sh, gspread) -> tuple[bool, str]:  # type: ignore[no-untyped-def]
     """
     Write the 'Daily Attendance' worksheet: one block per section, separated
-    by blank rows. Each block has one column per session date (✓ / ✗) and
-    ends with total absent / present columns. Students reaching
-    CONSECUTIVE_ABSENCE_LIMIT consecutive or TOTAL_ABSENCE_LIMIT total
-    absences are highlighted red.
+    by blank rows. Each block has one column per session date ('—' before the
+    student's first attendance, '✓' / '✗' afterwards) and ends with total
+    absent / present columns. Students reaching TOTAL_ABSENCE_LIMIT absences
+    after their first attendance are highlighted red.
     """
     from gspread.utils import rowcol_to_a1
 
@@ -975,34 +955,34 @@ def _push_daily_attendance_grid(sh, gspread) -> tuple[bool, str]:  # type: ignor
 
             # Student rows
             for stu in block["students"]:
+                marks = stu["marks"]
+                first_idx = stu["first_present_idx"]
+                cell_vals = [
+                    "—" if (first_idx is None or j < first_idx)
+                    else ("✓" if m else "✗")
+                    for j, m in enumerate(marks)
+                ]
                 rows.append([
                     stu["first_name"], stu["last_name"],
-                    *["✓" if m else "✗" for m in stu["marks"]],
+                    *cell_vals,
                     stu["absent"], stu["present"],
                 ])
                 r = len(rows)
                 formats.append({"range": rng(r, 3, r, ncols), "format": {
                     "horizontalAlignment": "CENTER",
                 }})
-                # Absent cells: light red; cells in a consecutive run: strong red.
-                # Grace-period (first 2 weeks) absences are shown grey, not red.
-                marks = stu["marks"]
-                grace = block["grace"]
+                # Pre-first-attendance cells: grey ('—').
+                # Post-first-attendance absences: light red ('✗').
                 for j, m in enumerate(marks):
-                    if m:
-                        continue
                     c = 3 + j
-                    if grace[j]:
+                    if first_idx is None or j < first_idx:
                         formats.append({"range": rng(r, c, r, c), "format": {
                             "backgroundColor": GREY_BG,
                         }})
-                        continue
-                    in_run = (j > 0 and not marks[j - 1] and not grace[j - 1]) or (
-                        j + 1 < len(marks) and not marks[j + 1]
-                    )
-                    formats.append({"range": rng(r, c, r, c), "format": {
-                        "backgroundColor": RED_BG if in_run else LIGHT_RED,
-                    }})
+                    elif not m:
+                        formats.append({"range": rng(r, c, r, c), "format": {
+                            "backgroundColor": LIGHT_RED,
+                        }})
                 if stu["flagged"]:
                     formats.append({"range": rng(r, 1, r, 2), "format": {
                         "backgroundColor": RED_BG,

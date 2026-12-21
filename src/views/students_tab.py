@@ -132,7 +132,7 @@ class StudentsTab(ctk.CTkFrame):
 
         ctk.CTkLabel(
             filter_frame,
-            text="  🟢 sorun yok   🟡 riskli   🔴 2 üst üste veya 3 toplam devamsızlık",
+            text="  🟢 0-1 devamsızlık   🟡 2 devamsızlık (riskli)   🔴 3+ devamsızlık",
             font=ctk.CTkFont(size=11), text_color="#9ca3af",
         ).pack(side="left", padx=(16, 0))
 
