@@ -254,11 +254,47 @@ class StudentsTab(ctk.CTkFrame):
                 or query in turkish_lower(r["sections"])
             ]
 
-        # Sort
-        filtered.sort(
-            key=lambda r: turkish_lower(str(r.get(self._sort_key, ""))),
-            reverse=not self._sort_asc,
-        )
+        # Sort (keep missing/empty values at the bottom regardless of direction)
+        if self._sort_key == "attendance_pct":
+            has_data = [r for r in filtered if r.get("total_sessions", 0) > 0]
+            no_data = [r for r in filtered if r.get("total_sessions", 0) <= 0]
+            has_data.sort(
+                key=lambda r: (
+                    r["attended"] / r["total_sessions"],
+                    r["attended"],
+                    turkish_lower(r["full_name"]),
+                ),
+                reverse=not self._sort_asc,
+            )
+            no_data.sort(key=lambda r: turkish_lower(r["full_name"]))
+            filtered = has_data + no_data
+        elif self._sort_key == "card_id":
+            has_card = [r for r in filtered if r.get("card_id")]
+            no_card = [r for r in filtered if not r.get("card_id")]
+            has_card.sort(
+                key=lambda r: (
+                    (0, int(r["card_id"]), "")
+                    if r["card_id"].isdigit()
+                    else (1, 0, turkish_lower(r["card_id"]))
+                ),
+                reverse=not self._sort_asc,
+            )
+            no_card.sort(key=lambda r: turkish_lower(r["full_name"]))
+            filtered = has_card + no_card
+        elif self._sort_key == "sections":
+            has_sec = [r for r in filtered if r.get("sections") and r["sections"] != "—"]
+            no_sec = [r for r in filtered if not r.get("sections") or r["sections"] == "—"]
+            has_sec.sort(
+                key=lambda r: (turkish_lower(r["sections"]), turkish_lower(r["full_name"])),
+                reverse=not self._sort_asc,
+            )
+            no_sec.sort(key=lambda r: turkish_lower(r["full_name"]))
+            filtered = has_sec + no_sec
+        else:
+            filtered.sort(
+                key=lambda r: turkish_lower(str(r.get(self._sort_key, ""))),
+                reverse=not self._sort_asc,
+            )
 
         self._display_rows = filtered
         self._render_rows()
