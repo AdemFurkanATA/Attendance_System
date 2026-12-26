@@ -50,3 +50,41 @@ def get_all_settings() -> dict[str, str]:
     with get_connection() as conn:
         rows = conn.execute("SELECT key, value FROM settings;").fetchall()
     return {row["key"]: row["value"] for row in rows}
+
+
+def load_google_credentials(scopes: list[str], credentials_path: Optional[str] = None):
+    """Build Google ``Credentials`` from DB-stored JSON (preferred) or file path.
+
+    Priority:
+      1. Explicit *credentials_path* argument (if provided)
+      2. ``google_credentials_json`` stored in the settings table (works on all PCs)
+      3. ``google_credentials_path`` file on disk (legacy fallback)
+
+    Returns:
+        ``(creds, "")`` on success, or ``(None, error_message)`` on failure.
+    """
+    import json
+    from pathlib import Path
+    from google.oauth2.service_account import Credentials  # type: ignore[import]
+
+    if credentials_path:
+        if not Path(credentials_path).is_file():
+            return None, f"Credentials file not found:\n{credentials_path}"
+        return Credentials.from_service_account_file(credentials_path, scopes=scopes), ""
+
+    raw_json = (get_setting("google_credentials_json") or "").strip()
+    if raw_json:
+        try:
+            info = json.loads(raw_json)
+            return Credentials.from_service_account_info(info, scopes=scopes), ""
+        except Exception as exc:
+            return None, f"Stored Google credentials JSON is invalid:\n{exc}"
+
+    creds_path = (get_setting("google_credentials_path") or "").strip()
+    if creds_path and Path(creds_path).is_file():
+        return Credentials.from_service_account_file(creds_path, scopes=scopes), ""
+
+    return None, (
+        "Google credentials are not configured.\n"
+        "Upload the service-account JSON in Settings → Google Credentials."
+    )

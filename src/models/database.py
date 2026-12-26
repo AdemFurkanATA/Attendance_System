@@ -174,6 +174,7 @@ _DEFAULT_SETTINGS: list[tuple[str, str]] = [
     ("admin_pin", ""),           # Empty means not yet configured; PIN dialog will prompt
     ("language", "en"),
     ("google_credentials_path", ""),
+    ("google_credentials_json", ""),
     ("inactive_threshold", "3"),  # Consecutive absences before a student is marked inactive
 ]
 

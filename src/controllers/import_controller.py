@@ -195,29 +195,20 @@ def preview_import(
         (ImportPreview, "")     on success.
         (None, error_message)   on failure.
     """
-    # ── Resolve credentials ───────────────────────────────────────────────────
-    creds_path = credentials_path or settings_model.get_setting(
-        "google_credentials_path"
-    )
-    if not creds_path:
-        return None, (
-            "Google credentials path is not configured.\n"
-            "Set it in Settings → Google Credentials Path."
-        )
-
-    # ── Connect to Google Sheets ──────────────────────────────────────────────
+    # ── Resolve credentials & connect to Google Sheets ────────────────────────
     try:
         import gspread
-        from google.oauth2.service_account import Credentials
 
         scopes = [
             "https://www.googleapis.com/auth/spreadsheets.readonly",
             "https://www.googleapis.com/auth/drive.readonly",
         ]
-        creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
+        creds, err = settings_model.load_google_credentials(
+            scopes, credentials_path=credentials_path
+        )
+        if creds is None:
+            return None, err
         gc = gspread.authorize(creds)
-    except FileNotFoundError:
-        return None, f"Credentials file not found:\n{creds_path}"
     except Exception as exc:  # noqa: BLE001
         log_error(f"import_controller: credentials error — {exc}")
         return None, f"Could not load credentials:\n{exc}"

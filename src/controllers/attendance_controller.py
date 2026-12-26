@@ -685,22 +685,19 @@ def push_summary_to_sheets(spreadsheet_url: str) -> tuple[bool, str]:
     """
     try:
         import gspread  # type: ignore[import]
-        from google.oauth2.service_account import Credentials  # type: ignore[import]
     except ImportError as exc:
         return False, f"gspread / google-auth not installed: {exc}"
 
     import models.settings_model as settings_model
 
-    creds_path = settings_model.get_setting("google_credentials_path") or ""
-    if not creds_path or not Path(creds_path).is_file():
-        return False, "Credentials not configured"
-
+    scopes = [
+        "https://www.googleapis.com/auth/spreadsheets",
+        "https://www.googleapis.com/auth/drive",
+    ]
     try:
-        scopes = [
-            "https://www.googleapis.com/auth/spreadsheets",
-            "https://www.googleapis.com/auth/drive",
-        ]
-        creds = Credentials.from_service_account_file(creds_path, scopes=scopes)
+        creds, err = settings_model.load_google_credentials(scopes)
+        if creds is None:
+            return False, err
         gc = gspread.authorize(creds)
         sh = gc.open_by_url(spreadsheet_url)
     except Exception as exc:

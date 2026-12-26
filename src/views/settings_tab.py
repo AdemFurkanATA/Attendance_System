@@ -499,9 +499,18 @@ class SettingsTab(ctk.CTkFrame):
 
         ctk.CTkLabel(
             frame,
-            text="Path to the service-account JSON key file for Google Sheets access.",
-            font=ctk.CTkFont(size=12), text_color="#6b7280",
+            text="Select the service-account JSON key file for Google Sheets access.\n"
+                 "Its contents are stored inside the database so all computers share it automatically.",
+            font=ctk.CTkFont(size=12), text_color="#6b7280", justify="left",
         ).pack(padx=16, pady=(0, 6), anchor="w")
+
+        self._creds_db_lbl = ctk.CTkLabel(
+            frame,
+            text=self._creds_db_badge_text(),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#4ade80" if (settings_model.get_setting("google_credentials_json") or "").strip() else "#9ca3af",
+        )
+        self._creds_db_lbl.pack(padx=16, pady=(0, 6), anchor="w")
 
         row = ctk.CTkFrame(frame, fg_color="transparent")
         row.pack(fill="x", padx=16, pady=(0, 4))
@@ -511,7 +520,7 @@ class SettingsTab(ctk.CTkFrame):
         self._creds_entry = ctk.CTkEntry(
             row, textvariable=self._creds_var,
             width=360, height=38, font=ctk.CTkFont(size=12),
-            placeholder_text="No credentials file selected",
+            placeholder_text="Select a service-account .json file…",
         )
         self._creds_entry.pack(side="left", padx=(0, 8))
 
@@ -523,7 +532,7 @@ class SettingsTab(ctk.CTkFrame):
         ).pack(side="left")
 
         ctk.CTkButton(
-            row, text="🗑  Delete Path", width=130, height=38,
+            row, text="🗑  Delete", width=110, height=38,
             fg_color="#7f1d1d", hover_color="#991b1b",
             font=ctk.CTkFont(size=12),
             command=self._delete_credentials_path,
@@ -535,10 +544,22 @@ class SettingsTab(ctk.CTkFrame):
         self._creds_status.pack(padx=16, pady=(0, 4))
 
         ctk.CTkButton(
-            frame, text="Save Path", width=120, height=38,
+            frame, text="Save to Database", width=160, height=38,
             fg_color="#2563eb", hover_color="#1d4ed8",
             command=self._save_credentials_path,
         ).pack(padx=16, pady=(0, 14), anchor="w")
+
+    @staticmethod
+    def _creds_db_badge_text() -> str:
+        import json
+        raw = (settings_model.get_setting("google_credentials_json") or "").strip()
+        if not raw:
+            return "Not stored in database yet (local path fallback only)."
+        try:
+            email = json.loads(raw).get("client_email", "")
+            return f"✓ Stored in database ({email})" if email else "✓ Stored in database"
+        except Exception:
+            return "⚠ Stored JSON is invalid — please re-upload"
 
     # ── 5. Database backup ────────────────────────────────────────────────────
 
@@ -690,6 +711,8 @@ class SettingsTab(ctk.CTkFrame):
             self._creds_var.set(path)
 
     def _save_credentials_path(self) -> None:
+        import json
+
         path = self._creds_var.get().strip()
         if not path:
             self._creds_status.configure(
@@ -702,37 +725,61 @@ class SettingsTab(ctk.CTkFrame):
             )
             return
         try:
+            raw_json = Path(path).read_text(encoding="utf-8")
+            parsed = json.loads(raw_json)
+            if not isinstance(parsed, dict) or "client_email" not in parsed or "private_key" not in parsed:
+                self._creds_status.configure(
+                    text="Not a valid Google service-account JSON file.", text_color="#ff6b6b"
+                )
+                return
+        except Exception as exc:
+            self._creds_status.configure(
+                text=f"Could not read JSON file: {exc}", text_color="#ff6b6b"
+            )
+            return
+
+        try:
+            settings_model.set_setting("google_credentials_json", raw_json)
             settings_model.set_setting("google_credentials_path", path)
         except Exception as exc:
-            log_error(f"settings_tab: failed to save credentials path — {exc}")
-            messagebox.showerror("Error", f"Could not save credentials path:\n{exc}", parent=self._app)
+            log_error(f"settings_tab: failed to save credentials — {exc}")
+            messagebox.showerror("Error", f"Could not save credentials:\n{exc}", parent=self._app)
             return
-        self._creds_status.configure(
-            text="✓ Credentials path saved.", text_color="#4ade80"
+
+        self._creds_db_lbl.configure(
+            text=self._creds_db_badge_text(), text_color="#4ade80"
         )
-        log_info(f"Google credentials path updated: {path}")
-        self.after(3000, lambda: self._creds_status.configure(text=""))
+        self._creds_status.configure(
+            text="✓ Credentials saved into database (synced across all computers).",
+            text_color="#4ade80",
+        )
+        log_info(f"Google credentials JSON saved to DB from: {path}")
+        self.after(4000, lambda: self._creds_status.configure(text=""))
 
     def _delete_credentials_path(self) -> None:
-        """Clear the saved Google credentials path from the entry and the database."""
+        """Clear the saved Google credentials (JSON + path) from the database."""
         if not messagebox.askyesno(
-            "Delete Credentials Path",
-            "Remove the saved Google credentials path?\n"
-            "You will need to select a new JSON file before using Google Sheets features.",
+            "Delete Credentials",
+            "Remove the saved Google credentials from the database?\n"
+            "You will need to upload a JSON file again before using Google Sheets features.",
             parent=self._app,
         ):
             return
         try:
+            settings_model.set_setting("google_credentials_json", "")
             settings_model.set_setting("google_credentials_path", "")
         except Exception as exc:
-            log_error(f"settings_tab: failed to delete credentials path — {exc}")
-            messagebox.showerror("Error", f"Could not remove credentials path:\n{exc}", parent=self._app)
+            log_error(f"settings_tab: failed to delete credentials — {exc}")
+            messagebox.showerror("Error", f"Could not remove credentials:\n{exc}", parent=self._app)
             return
         self._creds_var.set("")
-        self._creds_status.configure(
-            text="✓ Credentials path removed.", text_color="#4ade80"
+        self._creds_db_lbl.configure(
+            text=self._creds_db_badge_text(), text_color="#9ca3af"
         )
-        log_info("Google credentials path cleared by user.")
+        self._creds_status.configure(
+            text="✓ Credentials removed from database.", text_color="#4ade80"
+        )
+        log_info("Google credentials cleared by user.")
         self.after(3000, lambda: self._creds_status.configure(text=""))
 
     def _restore_backup(self) -> None:
