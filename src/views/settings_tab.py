@@ -84,6 +84,7 @@ class SettingsTab(ctk.CTkFrame):
         ).pack(padx=24, pady=(18, 14), anchor="w")
 
         self._build_cloud_db_section(outer)
+        self._build_board_members_section(outer)
         self._build_pin_section(outer)
         self._build_threshold_section(outer)
         self._build_section_mode_section(outer)
@@ -204,6 +205,14 @@ class SettingsTab(ctk.CTkFrame):
         root_app = getattr(self._app, "_app", self._app)
         if hasattr(root_app, "_refresh_db_badge"):
             root_app._refresh_db_badge()
+        if hasattr(self, "_board_summary_lbl"):
+            self._board_summary_lbl.configure(text=self._board_summary_text())
+        if hasattr(self, "_creds_db_lbl"):
+            has_json = bool((settings_model.get_setting("google_credentials_json") or "").strip())
+            self._creds_db_lbl.configure(
+                text=self._creds_db_badge_text(),
+                text_color="#4ade80" if has_json else "#9ca3af",
+            )
 
     def _toggle_token_visibility(self) -> None:
         self._turso_token_entry.configure(
@@ -354,6 +363,155 @@ class SettingsTab(ctk.CTkFrame):
         except Exception as exc:
             log_error(f"_disable_turso failed: {exc}")
             messagebox.showerror("Error", str(exc), parent=self._app)
+
+    # ── 0b. Yönetim Kurulu (Board Members) ───────────────────────────────────
+
+    def _build_board_members_section(self, outer: ctk.CTkScrollableFrame) -> None:
+        frame = _section(outer, "Yönetim Kurulu (Board Members)")
+
+        ctk.CTkLabel(
+            frame,
+            text="Seçili yönetim kurulu üyeleri normal şekilde kart okutabilir.\n"
+                 "Gün kapatılırken (uygulama kapatıldığında) o gün yapılan ve kayıtlı oldukları\n"
+                 "derslerde kart okutmamış olsalar bile otomatik 'Var' yazılırlar.",
+            font=ctk.CTkFont(size=12), text_color="#6b7280", justify="left",
+        ).pack(padx=16, pady=(0, 6), anchor="w")
+
+        self._board_summary_lbl = ctk.CTkLabel(
+            frame,
+            text=self._board_summary_text(),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#93c5fd",
+            wraplength=640, justify="left",
+        )
+        self._board_summary_lbl.pack(padx=16, pady=(0, 8), anchor="w")
+
+        ctk.CTkButton(
+            frame, text="★  Yönetim Kurulu Seç…", width=210, height=38,
+            fg_color="#2563eb", hover_color="#1d4ed8",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=self._open_board_picker,
+        ).pack(padx=16, pady=(0, 14), anchor="w")
+
+    @staticmethod
+    def _board_summary_text() -> str:
+        import controllers.student_controller as student_ctrl
+        members = student_ctrl.get_board_members()
+        if not members:
+            return "Henüz yönetim kurulu üyesi seçilmedi."
+        names = [f"{m['first_name']} {m['last_name']}" for m in members]
+        preview = ", ".join(names[:8])
+        if len(names) > 8:
+            preview += f" (+{len(names) - 8} kişi daha)"
+        return f"★ {len(members)} üye seçili: {preview}"
+
+    def _open_board_picker(self) -> None:
+        import controllers.student_controller as student_ctrl
+        from utils.localization import turkish_lower
+
+        all_students = student_ctrl.get_all_students()
+        selected_ids: set[int] = {
+            s["id"] for s in all_students if s["is_board_member"]
+        }
+
+        dlg = ctk.CTkToplevel(self._app)
+        dlg.title("Yönetim Kurulu Seç")
+        dlg.geometry("460x580")
+        dlg.configure(fg_color="#1a1a2e")
+        dlg.transient(self._app)
+        dlg.grab_set()
+        dlg.resizable(False, True)
+
+        ctk.CTkLabel(
+            dlg, text="★  Yönetim Kurulu Üyeleri",
+            font=ctk.CTkFont(size=16, weight="bold"), text_color="#e0e0e0",
+        ).pack(padx=16, pady=(14, 6), anchor="w")
+
+        search_var = ctk.StringVar()
+        search_entry = ctk.CTkEntry(
+            dlg, textvariable=search_var,
+            placeholder_text="İsim veya soyisim ara…",
+            height=36, font=ctk.CTkFont(size=13),
+        )
+        search_entry.pack(fill="x", padx=16, pady=(0, 6))
+
+        count_lbl = ctk.CTkLabel(
+            dlg, text=f"{len(selected_ids)} kişi seçili",
+            font=ctk.CTkFont(size=12), text_color="#93c5fd",
+        )
+        count_lbl.pack(padx=16, pady=(0, 4), anchor="w")
+
+        scroll = ctk.CTkScrollableFrame(dlg, fg_color="#111125", corner_radius=8)
+        scroll.pack(fill="both", expand=True, padx=16, pady=(0, 10))
+
+        # Sort board members to top, then alphabetically
+        sorted_students = sorted(
+            all_students,
+            key=lambda s: (
+                0 if s["id"] in selected_ids else 1,
+                turkish_lower(f"{s['first_name']} {s['last_name']}"),
+            ),
+        )
+
+        def _toggle(sid: int, var: ctk.BooleanVar) -> None:
+            if var.get():
+                selected_ids.add(sid)
+            else:
+                selected_ids.discard(sid)
+            count_lbl.configure(text=f"{len(selected_ids)} kişi seçili")
+
+        def _render(*_args: object) -> None:
+            for w in scroll.winfo_children():
+                w.destroy()
+            q = turkish_lower(search_var.get().strip())
+            matches = [
+                s for s in sorted_students
+                if not q or q in turkish_lower(f"{s['first_name']} {s['last_name']}")
+            ]
+            if not matches:
+                ctk.CTkLabel(
+                    scroll, text="Öğrenci bulunamadı.",
+                    font=ctk.CTkFont(size=12), text_color="#6b7280",
+                ).pack(pady=20)
+                return
+            for s in matches:
+                sid = s["id"]
+                var = ctk.BooleanVar(value=sid in selected_ids)
+                ctk.CTkCheckBox(
+                    scroll,
+                    text=f"{s['first_name']} {s['last_name']}",
+                    variable=var,
+                    font=ctk.CTkFont(size=13),
+                    text_color="#e0e0e0",
+                    command=lambda i=sid, v=var: _toggle(i, v),
+                ).pack(anchor="w", padx=10, pady=4)
+
+        search_var.trace_add("write", _render)
+        _render()
+
+        btn_row = ctk.CTkFrame(dlg, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(0, 14))
+
+        def _save() -> None:
+            ok, msg = student_ctrl.set_board_members(selected_ids)
+            if not ok:
+                messagebox.showerror("Error", msg, parent=dlg)
+                return
+            self._board_summary_lbl.configure(text=self._board_summary_text())
+            dlg.destroy()
+
+        ctk.CTkButton(
+            btn_row, text="İptal", width=110, height=38,
+            fg_color="#374151", hover_color="#4b5563",
+            command=dlg.destroy,
+        ).pack(side="left")
+
+        ctk.CTkButton(
+            btn_row, text="Kaydet", width=140, height=38,
+            fg_color="#166534", hover_color="#15803d",
+            font=ctk.CTkFont(size=13, weight="bold"),
+            command=_save,
+        ).pack(side="right")
 
     # ── 1. PIN change ─────────────────────────────────────────────────────────
 

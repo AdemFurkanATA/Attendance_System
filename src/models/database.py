@@ -89,7 +89,7 @@ def upload_local_db_to_turso(
     return upload_sqlite_to_turso(local_db_path, url, token, _ALL_DDL)
 
 # ── Current schema version ────────────────────────────────────────────────────
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 # ── DDL statements ─────────────────────────────────────────────────────────────
 _DDL_SCHEMA_VERSION = """
@@ -100,12 +100,13 @@ CREATE TABLE IF NOT EXISTS schema_version (
 
 _DDL_STUDENTS = """
 CREATE TABLE IF NOT EXISTS students (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    first_name  TEXT NOT NULL,
-    last_name   TEXT NOT NULL,
-    card_id     TEXT UNIQUE,
-    created_at  TEXT NOT NULL,
-    is_inactive INTEGER NOT NULL DEFAULT 0
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    first_name      TEXT NOT NULL,
+    last_name       TEXT NOT NULL,
+    card_id         TEXT UNIQUE,
+    created_at      TEXT NOT NULL,
+    is_inactive     INTEGER NOT NULL DEFAULT 0,
+    is_board_member INTEGER NOT NULL DEFAULT 0
 );
 """
 
@@ -331,6 +332,16 @@ def _run_migrations(cursor: sqlite3.Cursor, conn: sqlite3.Connection) -> None:
     if stored_version < 3:
         # v3: remove phantom duplicate sessions and consolidate attendance
         _migrate_v3_deduplicate_sessions(cursor, conn)
+
+    if stored_version < 4:
+        # v4: add is_board_member column to students table
+        try:
+            cursor.execute(
+                "ALTER TABLE students ADD COLUMN is_board_member INTEGER NOT NULL DEFAULT 0;"
+            )
+            log_info("Migration v3→v4: added students.is_board_member column.")
+        except Exception:
+            pass  # Column already exists (e.g. fresh install ran the new DDL)
 
     if stored_version < _SCHEMA_VERSION:
         cursor.execute(

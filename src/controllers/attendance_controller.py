@@ -660,6 +660,62 @@ def get_today_log() -> list[dict]:
     )
 
 
+def mark_board_members_present_for_date(date_str: Optional[str] = None) -> int:
+    """Auto-mark board members (Yönetim Kurulu) Present for all sessions held
+    on *date_str* (defaults to today) in sections they are enrolled in, if they
+    haven't tapped their card yet.
+
+    Board members who already tapped their card keep their 'RFID' record.
+    Sections with no session on *date_str* are untouched.
+
+    Returns:
+        Number of attendance records newly inserted.
+    """
+    from models.database import get_connection as _gc
+
+    target_date = date_str or date.today().isoformat()
+    try:
+        with _gc() as conn:
+            missing = conn.execute(
+                """
+                SELECT sess.id AS session_id,
+                       s.id    AS student_id
+                FROM   students         s
+                JOIN   student_sections ss   ON ss.student_id  = s.id
+                JOIN   sessions         sess ON sess.section_id = ss.section_id
+                                            AND sess.date       = ?
+                LEFT JOIN attendance    a    ON a.session_id    = sess.id
+                                            AND a.student_id    = s.id
+                WHERE  s.is_board_member = 1
+                  AND  a.id IS NULL;
+                """,
+                (target_date,),
+            ).fetchall()
+    except sqlite3.Error as exc:
+        log_error(f"mark_board_members_present_for_date query failed: {exc}")
+        return 0
+
+    marked = 0
+    for row in missing:
+        try:
+            attendance_model.mark_present(
+                row["session_id"], row["student_id"], method="Board"
+            )
+            marked += 1
+        except sqlite3.IntegrityError:
+            pass  # Already marked concurrently (e.g. by another PC)
+        except sqlite3.Error as exc:
+            log_error(
+                f"Failed to auto-mark board member student={row['student_id']} "
+                f"session={row['session_id']}: {exc}"
+            )
+    if marked:
+        log_info(
+            f"Auto-marked {marked} board member attendance record(s) for {target_date}."
+        )
+    return marked
+
+
 
 
 def push_summary_to_sheets(spreadsheet_url: str) -> tuple[bool, str]:

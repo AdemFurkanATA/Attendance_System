@@ -298,6 +298,7 @@ def get_student_with_sections_by_id(student_id: int) -> Optional[dict]:
         row = conn.execute(
             """
             SELECT s.id, s.first_name, s.last_name, s.card_id, s.is_inactive,
+                   s.is_board_member,
                    GROUP_CONCAT(DISTINCT sec.name) AS section_names,
                    COUNT(CASE WHEN a.status = 'Present' THEN 1 END) AS attended,
                    COUNT(DISTINCT sess.id) AS total_sessions
@@ -320,15 +321,16 @@ def get_student_with_sections_by_id(student_id: int) -> Optional[dict]:
     total = row["total_sessions"] or 0
     pct = f"{attended / total * 100:.0f}%" if total > 0 else "—"
     return {
-        "id":             row["id"],
-        "first_name":     row["first_name"],
-        "last_name":      row["last_name"],
-        "card_id":        row["card_id"] or "",
-        "sections":       row["section_names"] or "—",
-        "is_inactive":    bool(row["is_inactive"]),
-        "attended":       attended,
-        "total_sessions": total,
-        "attendance_pct": pct,
+        "id":              row["id"],
+        "first_name":      row["first_name"],
+        "last_name":       row["last_name"],
+        "card_id":         row["card_id"] or "",
+        "sections":        row["section_names"] or "—",
+        "is_inactive":     bool(row["is_inactive"]),
+        "is_board_member": bool(row["is_board_member"]),
+        "attended":        attended,
+        "total_sessions":  total,
+        "attendance_pct":  pct,
     }
 
 
@@ -394,6 +396,7 @@ def get_all_students_with_sections() -> list[dict]:
         rows = conn.execute(
             """
             SELECT s.id, s.first_name, s.last_name, s.card_id, s.is_inactive,
+                   s.is_board_member,
                    GROUP_CONCAT(DISTINCT sec.name) AS section_names,
                    COUNT(CASE WHEN a.status = 'Present' THEN 1 END) AS attended,
                    COUNT(DISTINCT sess.id) AS total_sessions
@@ -415,15 +418,16 @@ def get_all_students_with_sections() -> list[dict]:
         total = row["total_sessions"] or 0
         pct = f"{attended / total * 100:.0f}%" if total > 0 else "—"
         result.append({
-            "id":             row["id"],
-            "first_name":     row["first_name"],
-            "last_name":      row["last_name"],
-            "card_id":        row["card_id"] or "",
-            "sections":       section_names,
-            "is_inactive":    bool(row["is_inactive"]),
-            "attended":       attended,
-            "total_sessions": total,
-            "attendance_pct": pct,
+            "id":              row["id"],
+            "first_name":      row["first_name"],
+            "last_name":       row["last_name"],
+            "card_id":         row["card_id"] or "",
+            "sections":        section_names,
+            "is_inactive":     bool(row["is_inactive"]),
+            "is_board_member": bool(row["is_board_member"]),
+            "attended":        attended,
+            "total_sessions":  total,
+            "attendance_pct":  pct,
         })
     return result
 
@@ -554,4 +558,24 @@ def remove_student_card(student_id: int) -> tuple[bool, str]:
         return True, ""
     except sqlite3.Error as exc:
         log_error(f"DB error removing card for student_id={student_id}: {exc}")
+        return False, f"Database error: {exc}"
+
+
+def get_board_members() -> list:
+    """Return all students currently marked as board members."""
+    try:
+        return list(student_model.get_board_members())
+    except sqlite3.Error as exc:
+        log_error(f"DB error fetching board members: {exc}")
+        return []
+
+
+def set_board_members(board_student_ids: set[int]) -> tuple[bool, str]:
+    """Persist the set of board member student IDs to the database."""
+    try:
+        student_model.set_board_members(board_student_ids)
+        log_info(f"Board members saved: {len(board_student_ids)} member(s)")
+        return True, ""
+    except sqlite3.Error as exc:
+        log_error(f"DB error saving board members: {exc}")
         return False, f"Database error: {exc}"

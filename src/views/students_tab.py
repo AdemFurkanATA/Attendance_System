@@ -375,9 +375,10 @@ class StudentsTab(ctk.CTkFrame):
         chk.pack(side="left", padx=(12, 0))
         self._row_checks[sid_] = chk
 
-        # Name (+ INACTIVE badge if applicable)
-        name_text = row_data["full_name"]
-        name_color = "#ff6b6b" if is_inactive else "#e0e0e0"
+        # Name (+ board star / INACTIVE color if applicable)
+        is_board = row_data.get("is_board_member", False)
+        name_text = f"★ {row_data['full_name']}" if is_board else row_data["full_name"]
+        name_color = "#ff6b6b" if is_inactive else ("#fde047" if is_board else "#e0e0e0")
         ctk.CTkLabel(
             row, text=name_text,
             font=ctk.CTkFont(size=13), text_color=name_color,

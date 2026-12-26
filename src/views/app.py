@@ -39,6 +39,9 @@ class App(ctk.CTk):
         # Force focus on Windows
         self.after(100, self._force_focus)
 
+        # Ensure clicking the window X button also runs end-of-day logic
+        self.protocol("WM_DELETE_WINDOW", self._quit)
+
         # Periodic auto-backup every 4 hours (first backup runs on startup)
         self.after(0, self._schedule_auto_backup)
 
@@ -132,6 +135,11 @@ class App(ctk.CTk):
 
     def _quit(self) -> None:
         log_info("Application quit requested.")
+        try:
+            import controllers.attendance_controller as attendance_ctrl
+            attendance_ctrl.mark_board_members_present_for_date()
+        except Exception as exc:
+            log_warning(f"Board member auto-present on quit failed: {exc}")
         try:
             close_connection()
         except Exception as exc:

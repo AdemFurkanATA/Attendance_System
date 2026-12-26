@@ -216,3 +216,29 @@ def set_inactive_status(student_id: int, inactive: bool) -> None:
     log_debug(
         f"Student id={student_id} marked {'inactive' if inactive else 'active'}"
     )
+
+
+def get_board_members() -> list[StudentRow]:
+    """Return all students flagged as board members (Yönetim Kurulu)."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM students
+            WHERE is_board_member = 1
+            ORDER BY first_name, last_name;
+            """
+        ).fetchall()
+    return rows
+
+
+def set_board_members(board_student_ids: set[int]) -> None:
+    """Replace the set of board members atomically."""
+    with get_connection() as conn:
+        conn.execute("UPDATE students SET is_board_member = 0 WHERE is_board_member != 0;")
+        if board_student_ids:
+            placeholders = ",".join("?" for _ in board_student_ids)
+            conn.execute(
+                f"UPDATE students SET is_board_member = 1 WHERE id IN ({placeholders});",
+                tuple(board_student_ids),
+            )
+    log_debug(f"Board members updated: {len(board_student_ids)} student(s)")
