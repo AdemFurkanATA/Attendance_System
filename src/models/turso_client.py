@@ -346,9 +346,14 @@ def upload_sqlite_to_turso(
             "settings",
             "schema_version",
         ]
-        dst.execute_batch([(f"DELETE FROM {tbl};", ()) for tbl in clear_order])
+        dst.execute_batch(
+            [("PRAGMA foreign_keys = OFF;", ())]
+            + [(f"DELETE FROM {tbl};", ()) for tbl in clear_order]
+            + [("PRAGMA foreign_keys = ON;", ())]
+        )
 
-        # 3. Copy rows in FK-safe order
+        # 3. Copy rows in FK-safe order, skipping any orphan rows whose
+        #    parent ID no longer exists in the local database.
         copy_order = [
             "sections",
             "students",
@@ -359,30 +364,67 @@ def upload_sqlite_to_turso(
             "schema_version",
         ]
         counts: dict[str, int] = {}
+        skipped_orphans = 0
+        valid_section_ids: set[int] = set()
+        valid_student_ids: set[int] = set()
+        valid_session_ids: set[int] = set()
         all_inserts: list[tuple[str, Sequence[Any]]] = []
 
         for tbl in copy_order:
             if tbl not in existing_tables:
                 continue
             rows = src.execute(f"SELECT * FROM {tbl};").fetchall()
-            counts[tbl] = len(rows)
             if not rows:
+                counts[tbl] = 0
                 continue
             cols = rows[0].keys()
             col_list = ", ".join(cols)
             placeholders = ", ".join("?" for _ in cols)
             sql = f"INSERT OR REPLACE INTO {tbl} ({col_list}) VALUES ({placeholders});"
+
+            kept = 0
             for r in rows:
+                if tbl == "sections":
+                    valid_section_ids.add(r["id"])
+                elif tbl == "students":
+                    valid_student_ids.add(r["id"])
+                elif tbl == "student_sections":
+                    if (
+                        r["student_id"] not in valid_student_ids
+                        or r["section_id"] not in valid_section_ids
+                    ):
+                        skipped_orphans += 1
+                        continue
+                elif tbl == "sessions":
+                    if r["section_id"] not in valid_section_ids:
+                        skipped_orphans += 1
+                        continue
+                    valid_session_ids.add(r["id"])
+                elif tbl == "attendance":
+                    if (
+                        r["session_id"] not in valid_session_ids
+                        or r["student_id"] not in valid_student_ids
+                    ):
+                        skipped_orphans += 1
+                        continue
+
                 all_inserts.append((sql, tuple(r[c] for c in cols)))
+                kept += 1
+            counts[tbl] = kept
 
         dst.execute_batch(all_inserts)
-        log_info(f"Uploaded local DB '{local_db_path}' to Turso: {counts}")
+        log_info(
+            f"Uploaded local DB '{local_db_path}' to Turso: {counts} "
+            f"(skipped_orphans={skipped_orphans})"
+        )
         summary = (
             f"Uploaded {counts.get('students', 0)} students, "
             f"{counts.get('sections', 0)} sections, "
             f"{counts.get('sessions', 0)} sessions, "
             f"{counts.get('attendance', 0)} attendance records to Turso."
         )
+        if skipped_orphans:
+            summary += f" (Cleaned up {skipped_orphans} orphan record(s).)"
         return True, summary
     except Exception as exc:
         log_error(f"upload_sqlite_to_turso failed: {exc}")
