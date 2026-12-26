@@ -28,6 +28,7 @@ dist/
 *.env
 secrets.py
 secrets.json
+cloud_config.json
 *credentials*.json
 *service_account*.json
 *.pem

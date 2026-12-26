@@ -83,6 +83,7 @@ class SettingsTab(ctk.CTkFrame):
             font=ctk.CTkFont(size=26, weight="bold"), text_color="#e0e0e0",
         ).pack(padx=24, pady=(18, 14), anchor="w")
 
+        self._build_cloud_db_section(outer)
         self._build_pin_section(outer)
         self._build_threshold_section(outer)
         self._build_section_mode_section(outer)
@@ -92,6 +93,267 @@ class SettingsTab(ctk.CTkFrame):
         self._build_import_section(outer)
         self._build_sheets_summary_section(outer)
         self._build_inactive_section(outer)
+
+    # ── 0. Cloud Database (Turso) ────────────────────────────────────────────
+
+    def _build_cloud_db_section(self, outer: ctk.CTkScrollableFrame) -> None:
+        from models.database import load_cloud_config, is_cloud_mode
+
+        frame = _section(outer, "Cloud Database (Turso)")
+        cfg = load_cloud_config()
+
+        self._cloud_mode_lbl = ctk.CTkLabel(
+            frame,
+            text=self._cloud_mode_text(is_cloud_mode()),
+            font=ctk.CTkFont(size=12, weight="bold"),
+            text_color="#4ade80" if is_cloud_mode() else "#9ca3af",
+        )
+        self._cloud_mode_lbl.pack(padx=16, pady=(0, 6), anchor="w")
+
+        ctk.CTkLabel(
+            frame,
+            text="Connect multiple computers to the same online Turso (SQLite) database.\n"
+                 "Credentials are stored locally in cloud_config.json next to the app.",
+            font=ctk.CTkFont(size=12), text_color="#6b7280", justify="left",
+        ).pack(padx=16, pady=(0, 8), anchor="w")
+
+        url_row = ctk.CTkFrame(frame, fg_color="transparent")
+        url_row.pack(fill="x", padx=16, pady=4)
+        ctk.CTkLabel(
+            url_row, text="Turso URL:", width=110, anchor="w",
+            font=ctk.CTkFont(size=13), text_color="#c0c0d0",
+        ).pack(side="left")
+        self._turso_url_entry = ctk.CTkEntry(
+            url_row, width=480, height=36, font=ctk.CTkFont(size=12),
+            placeholder_text="libsql://your-db-name.turso.io",
+        )
+        self._turso_url_entry.pack(side="left", fill="x", expand=True)
+        if cfg["turso_url"]:
+            self._turso_url_entry.insert(0, cfg["turso_url"])
+
+        tok_row = ctk.CTkFrame(frame, fg_color="transparent")
+        tok_row.pack(fill="x", padx=16, pady=4)
+        ctk.CTkLabel(
+            tok_row, text="Auth Token:", width=110, anchor="w",
+            font=ctk.CTkFont(size=13), text_color="#c0c0d0",
+        ).pack(side="left")
+        self._turso_token_entry = ctk.CTkEntry(
+            tok_row, show="●", width=410, height=36, font=ctk.CTkFont(size=12),
+            placeholder_text="eyJ...",
+        )
+        self._turso_token_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        if cfg["turso_token"]:
+            self._turso_token_entry.insert(0, cfg["turso_token"])
+
+        self._show_token_var = ctk.BooleanVar(value=False)
+        ctk.CTkCheckBox(
+            tok_row, text="Show", width=60,
+            variable=self._show_token_var,
+            font=ctk.CTkFont(size=12),
+            command=self._toggle_token_visibility,
+        ).pack(side="left")
+
+        self._cloud_status = ctk.CTkLabel(
+            frame, text="", font=ctk.CTkFont(size=12),
+            text_color="#93c5fd", wraplength=640, justify="left",
+        )
+        self._cloud_status.pack(padx=16, pady=(4, 4), anchor="w")
+
+        btn_row = ctk.CTkFrame(frame, fg_color="transparent")
+        btn_row.pack(fill="x", padx=16, pady=(0, 14))
+
+        ctk.CTkButton(
+            btn_row, text="Test Connection", width=140, height=38,
+            fg_color="#374151", hover_color="#4b5563",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._test_turso,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row, text="☁  Save & Connect", width=155, height=38,
+            fg_color="#166534", hover_color="#15803d",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._save_and_connect_turso,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row, text="⬆  Upload .db → Turso", width=175, height=38,
+            fg_color="#7c3aed", hover_color="#6d28d9",
+            font=ctk.CTkFont(size=12, weight="bold"),
+            command=self._upload_local_db_to_turso,
+        ).pack(side="left", padx=(0, 8))
+
+        ctk.CTkButton(
+            btn_row, text="Use Local DB", width=120, height=38,
+            fg_color="#7f1d1d", hover_color="#991b1b",
+            font=ctk.CTkFont(size=12),
+            command=self._disable_turso,
+        ).pack(side="left")
+
+    @staticmethod
+    def _cloud_mode_text(active: bool) -> str:
+        return "☁  Active Mode: Turso Cloud (Online Sync)" if active else "💾  Active Mode: Local SQLite (attendance.db)"
+
+    def _refresh_cloud_mode_label(self) -> None:
+        from models.database import is_cloud_mode
+        active = is_cloud_mode()
+        self._cloud_mode_lbl.configure(
+            text=self._cloud_mode_text(active),
+            text_color="#4ade80" if active else "#9ca3af",
+        )
+        root_app = getattr(self._app, "_app", self._app)
+        if hasattr(root_app, "_refresh_db_badge"):
+            root_app._refresh_db_badge()
+
+    def _toggle_token_visibility(self) -> None:
+        self._turso_token_entry.configure(
+            show="" if self._show_token_var.get() else "●"
+        )
+
+    def _run_cloud_task(self, status_msg: str, worker, on_done) -> None:
+        import threading
+        self._cloud_status.configure(text=status_msg, text_color="#93c5fd")
+        holder: list = []
+
+        def _bg() -> None:
+            holder.append(worker())
+
+        thread = threading.Thread(target=_bg, daemon=True)
+        thread.start()
+
+        def _poll() -> None:
+            if thread.is_alive():
+                self.after(100, _poll)
+                return
+            on_done(holder[0] if holder else (False, "Task failed unexpectedly."))
+
+        _poll()
+
+    def _test_turso(self) -> None:
+        from models.turso_client import test_turso_connection
+        url = self._turso_url_entry.get().strip()
+        tok = self._turso_token_entry.get().strip()
+
+        def _done(res: tuple[bool, str]) -> None:
+            ok, msg = res
+            self._cloud_status.configure(
+                text=f"✓ {msg}" if ok else f"❌ {msg}",
+                text_color="#4ade80" if ok else "#ff6b6b",
+            )
+
+        self._run_cloud_task(
+            "Testing connection to Turso…",
+            lambda: test_turso_connection(url, tok),
+            _done,
+        )
+
+    def _save_and_connect_turso(self) -> None:
+        from models.turso_client import test_turso_connection
+        from models.database import save_cloud_config, close_connection, initialise_database
+
+        url = self._turso_url_entry.get().strip()
+        tok = self._turso_token_entry.get().strip()
+        if not url or not tok:
+            self._cloud_status.configure(
+                text="Please enter both Turso URL and Auth Token.", text_color="#ff6b6b"
+            )
+            return
+
+        def _done(res: tuple[bool, str]) -> None:
+            ok, msg = res
+            if not ok:
+                self._cloud_status.configure(text=f"❌ {msg}", text_color="#ff6b6b")
+                messagebox.showerror("Connection Failed", msg, parent=self._app)
+                return
+            try:
+                save_cloud_config(True, url, tok)
+                close_connection()
+                initialise_database()
+                self._refresh_cloud_mode_label()
+                self._cloud_status.configure(
+                    text=f"✓ Cloud mode enabled ({msg}).", text_color="#4ade80"
+                )
+                messagebox.showinfo(
+                    "Turso Connected",
+                    f"Connected to Turso Cloud ({msg}).\n\n"
+                    "All attendance data will now sync online.",
+                    parent=self._app,
+                )
+            except Exception as exc:
+                log_error(f"_save_and_connect_turso failed: {exc}")
+                self._cloud_status.configure(text=f"❌ {exc}", text_color="#ff6b6b")
+                messagebox.showerror("Error", str(exc), parent=self._app)
+
+        self._run_cloud_task(
+            "Verifying Turso credentials…",
+            lambda: test_turso_connection(url, tok),
+            _done,
+        )
+
+    def _upload_local_db_to_turso(self) -> None:
+        from models.database import DB_PATH, upload_local_db_to_turso
+
+        url = self._turso_url_entry.get().strip()
+        tok = self._turso_token_entry.get().strip()
+        if not url or not tok:
+            messagebox.showwarning(
+                "Missing Credentials",
+                "Please enter Turso URL and Auth Token first.",
+                parent=self._app,
+            )
+            return
+
+        initial_dir = str(Path(DB_PATH).parent)
+        chosen = filedialog.askopenfilename(
+            title="Select local attendance.db to upload to Turso",
+            initialdir=initial_dir,
+            filetypes=[("SQLite database", "*.db"), ("All files", "*.*")],
+            parent=self._app,
+        )
+        if not chosen:
+            return
+
+        if not messagebox.askyesno(
+            "Confirm Upload to Turso",
+            f"Upload all data from:\n{chosen}\n\n"
+            "This will REPLACE any existing data currently in the Turso cloud database.\n"
+            "Proceed?",
+            parent=self._app,
+        ):
+            return
+
+        def _done(res: tuple[bool, str]) -> None:
+            ok, msg = res
+            if ok:
+                self._cloud_status.configure(text=f"✓ {msg}", text_color="#4ade80")
+                messagebox.showinfo("Upload Complete", msg, parent=self._app)
+            else:
+                self._cloud_status.configure(text=f"❌ {msg}", text_color="#ff6b6b")
+                messagebox.showerror("Upload Failed", msg, parent=self._app)
+
+        self._run_cloud_task(
+            "Uploading local database to Turso…",
+            lambda: upload_local_db_to_turso(chosen, url, tok),
+            _done,
+        )
+
+    def _disable_turso(self) -> None:
+        from models.database import save_cloud_config, close_connection, initialise_database
+
+        url = self._turso_url_entry.get().strip()
+        tok = self._turso_token_entry.get().strip()
+        try:
+            save_cloud_config(False, url, tok)
+            close_connection()
+            initialise_database()
+            self._refresh_cloud_mode_label()
+            self._cloud_status.configure(
+                text="✓ Switched back to Local SQLite (attendance.db).",
+                text_color="#4ade80",
+            )
+        except Exception as exc:
+            log_error(f"_disable_turso failed: {exc}")
+            messagebox.showerror("Error", str(exc), parent=self._app)
 
     # ── 1. PIN change ─────────────────────────────────────────────────────────
 

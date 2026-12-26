@@ -15,7 +15,7 @@ import customtkinter as ctk
 from views.attendance_tab import AttendanceTab
 from utils.logger import log_info, log_error, log_warning
 from utils.backup import create_backup
-from models.database import close_connection
+from models.database import close_connection, is_cloud_mode
 
 _BACKUP_INTERVAL_MS = 4 * 60 * 60 * 1000  # 4 hours
 
@@ -62,6 +62,14 @@ class App(ctk.CTk):
             text_color="#e0e0e0",
         ).pack(side="left", padx=20)
 
+        self._db_badge = ctk.CTkLabel(
+            title_bar,
+            text="",
+            font=ctk.CTkFont(size=12, weight="bold"),
+        )
+        self._db_badge.pack(side="left", padx=(4, 0))
+        self._refresh_db_badge()
+
         # Admin panel hint
         ctk.CTkLabel(
             title_bar,
@@ -101,8 +109,15 @@ class App(ctk.CTk):
         panel = AdminPanel(self)
         self.wait_window(panel)
 
-        # Refresh attendance view after admin panel closes (sections may have changed)
+        # Refresh attendance view after admin panel closes (sections/DB mode may have changed)
+        self._refresh_db_badge()
         self._attendance_tab.on_tab_selected()
+
+    def _refresh_db_badge(self) -> None:
+        if is_cloud_mode():
+            self._db_badge.configure(text="☁ Cloud (Turso)", text_color="#4ade80")
+        else:
+            self._db_badge.configure(text="💾 Local", text_color="#6b7280")
 
     # ──────────────────────────────────────────────────────────────────────────
     # Helpers
@@ -128,8 +143,9 @@ class App(ctk.CTk):
         sys.exit(0)
 
     def _schedule_auto_backup(self) -> None:
-        """Create a backup now then reschedule every 4 hours."""
-        # DB_PATH import deferred to avoid circular import at module level
-        from models.database import DB_PATH
-        create_backup(DB_PATH)
+        """Create a local backup now then reschedule every 4 hours (local mode only)."""
+        if not is_cloud_mode():
+            # DB_PATH import deferred to avoid circular import at module level
+            from models.database import DB_PATH
+            create_backup(DB_PATH)
         self.after(_BACKUP_INTERVAL_MS, self._schedule_auto_backup)

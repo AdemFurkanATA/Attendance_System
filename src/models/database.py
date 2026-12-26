@@ -8,15 +8,16 @@ Responsibilities:
 - Provide a lightweight migration mechanism via a schema_version table.
 """
 
+import json
 import sqlite3
 import os
 import sys
 import threading
 from pathlib import Path
 from contextlib import contextmanager
-from typing import Generator
+from typing import Any, Generator
 
-from utils.logger import log_info, log_error, log_debug
+from utils.logger import log_info, log_error, log_debug, log_warning
 
 # ── Thread-local connection cache ─────────────────────────────────────────────
 _local = threading.local()
@@ -39,6 +40,53 @@ def _get_app_dir() -> Path:
 
 _APP_DIR = _get_app_dir()
 DB_PATH: str = str(_APP_DIR / "attendance.db")
+CLOUD_CONFIG_PATH: Path = _APP_DIR / "cloud_config.json"
+
+
+# ── Cloud (Turso) configuration ───────────────────────────────────────────────
+
+def load_cloud_config() -> dict[str, Any]:
+    """Read ``cloud_config.json`` next to the app, or return disabled defaults."""
+    default = {"enabled": False, "turso_url": "", "turso_token": ""}
+    if not CLOUD_CONFIG_PATH.is_file():
+        return default
+    try:
+        data = json.loads(CLOUD_CONFIG_PATH.read_text(encoding="utf-8"))
+        return {
+            "enabled": bool(data.get("enabled", False)),
+            "turso_url": str(data.get("turso_url", "") or "").strip(),
+            "turso_token": str(data.get("turso_token", "") or "").strip(),
+        }
+    except Exception as exc:
+        log_warning(f"Failed to read {CLOUD_CONFIG_PATH}: {exc}")
+        return default
+
+
+def save_cloud_config(enabled: bool, turso_url: str, turso_token: str) -> None:
+    """Persist Turso cloud settings to ``cloud_config.json``."""
+    payload = {
+        "enabled": bool(enabled),
+        "turso_url": turso_url.strip(),
+        "turso_token": turso_token.strip(),
+    }
+    CLOUD_CONFIG_PATH.write_text(
+        json.dumps(payload, indent=2), encoding="utf-8"
+    )
+    log_info(f"Cloud config saved (enabled={payload['enabled']}).")
+
+
+def is_cloud_mode() -> bool:
+    """Return True if Turso cloud mode is enabled and credentials are configured."""
+    cfg = load_cloud_config()
+    return bool(cfg["enabled"] and cfg["turso_url"] and cfg["turso_token"])
+
+
+def upload_local_db_to_turso(
+    local_db_path: str, url: str, token: str
+) -> tuple[bool, str]:
+    """Upload a local SQLite database file into the configured Turso database."""
+    from models.turso_client import upload_sqlite_to_turso
+    return upload_sqlite_to_turso(local_db_path, url, token, _ALL_DDL)
 
 # ── Current schema version ────────────────────────────────────────────────────
 _SCHEMA_VERSION = 3
@@ -130,11 +178,17 @@ _DEFAULT_SETTINGS: list[tuple[str, str]] = [
 ]
 
 
-def _get_raw_connection() -> sqlite3.Connection:
+def _get_raw_connection() -> Any:
     """
-    Open a fresh SQLite connection with the required PRAGMAs applied.
-    Used internally by initialise_database() and _get_cached_connection().
+    Open a fresh database connection:
+    - Turso (libSQL over HTTPS) when ``cloud_config.json`` has cloud mode enabled.
+    - Local SQLite with WAL + foreign_keys otherwise.
     """
+    cfg = load_cloud_config()
+    if cfg["enabled"] and cfg["turso_url"] and cfg["turso_token"]:
+        from models.turso_client import TursoConnection
+        return TursoConnection(cfg["turso_url"], cfg["turso_token"])
+
     conn = sqlite3.connect(DB_PATH)
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA journal_mode=WAL;")
@@ -142,7 +196,7 @@ def _get_raw_connection() -> sqlite3.Connection:
     return conn
 
 
-def _get_cached_connection() -> sqlite3.Connection:
+def _get_cached_connection() -> Any:
     """Return the thread-local cached connection, creating it on first call.
 
     The connection is reused for the lifetime of the thread, eliminating the
@@ -198,21 +252,32 @@ def initialise_database() -> None:
     Runs the schema migration if the stored version is older than current.
     Safe to call on every startup.
     """
-    log_info(f"Initialising database at {DB_PATH}")
+    mode = "Turso Cloud" if is_cloud_mode() else f"local SQLite ({DB_PATH})"
+    log_info(f"Initialising database: {mode}")
     conn = _get_cached_connection()
     try:
-        cursor = conn.cursor()
+        # Fast path for Turso: batch DDL + default settings into 1 HTTP call
+        if hasattr(conn, "execute_batch"):
+            batch: list[tuple[str, tuple]] = [(ddl, ()) for ddl in _ALL_DDL]
+            for key, value in _DEFAULT_SETTINGS:
+                batch.append((
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);",
+                    (key, value),
+                ))
+            conn.execute_batch(batch)
+            cursor = conn.cursor()
+        else:
+            cursor = conn.cursor()
+            # Create all tables
+            for ddl in _ALL_DDL:
+                cursor.execute(ddl)
 
-        # Create all tables
-        for ddl in _ALL_DDL:
-            cursor.execute(ddl)
-
-        # Seed default settings (INSERT OR IGNORE to avoid overwriting user data)
-        for key, value in _DEFAULT_SETTINGS:
-            cursor.execute(
-                "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);",
-                (key, value),
-            )
+            # Seed default settings (INSERT OR IGNORE to avoid overwriting user data)
+            for key, value in _DEFAULT_SETTINGS:
+                cursor.execute(
+                    "INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?);",
+                    (key, value),
+                )
 
         # Seed the version row only on a completely fresh database (no rows yet).
         # Always start at version 1 so _run_migrations can upgrade incrementally.

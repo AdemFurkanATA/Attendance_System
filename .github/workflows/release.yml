@@ -50,6 +50,7 @@ jobs:
             - Students satırlarındaki sütun genişlikleri düzeltildi; **Edit** butonu artık tam görünüyor.
             - Students sayfasında **sayısal sıralama** (Attendance %, RFID, Sections) ve **kırmızı / sarı / yeşil** durum kutucukları.
             - Excel (Daily Attendance): devamsızlıklar öğrencinin **ilk kez derse geldiği günden sonra** yazılır (öncesi `—`), **3 devamsızlıkta** kırmızı yanar; art arda 2 kuralı kaldırıldı.
+            - **Bulut Veritabanı (Turso) desteği:** Settings → Cloud Database (Turso) üzerinden birden fazla bilgisayar aynı veritabanına bağlanıp eşzamanlı yoklama alabilir; mevcut `.db` dosyası tek tıkla buluta yüklenebilir.
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
